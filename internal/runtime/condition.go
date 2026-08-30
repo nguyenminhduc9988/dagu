@@ -109,6 +109,16 @@ func matchCondition(ctx context.Context, shell []string, c *ir.Condition) error 
 		return fmt.Errorf("failed to evaluate the value: Error=%v", err)
 	}
 
+	// Resolve value references in `expected` so gates can compare against
+	// params, env, and step outputs instead of only literals. Command
+	// substitution stays disabled here: `expected` is a match pattern, not a
+	// command, so it must never execute anything.
+	expected, err := resolveRuntimeString(ctx, c.Expected,
+		cmnvalue.ConditionRuntimeValueField("expected"))
+	if err != nil {
+		return fmt.Errorf("failed to evaluate the expected value: Error=%v", err)
+	}
+
 	// Get maxOutputSize from DAG configuration
 	var maxOutputSize = defaultMaxOutputSizeBytes
 	if rCtx := GetDAGContext(ctx); rCtx.DAG != nil && rCtx.DAG.MaxOutputSize > 0 {
@@ -120,11 +130,11 @@ func matchCondition(ctx context.Context, shell []string, c *ir.Condition) error 
 		stringutil.WithMaxBufferSize(maxOutputSize),
 	}
 
-	if stringutil.MatchPattern(ctx, evaluatedVal, []string{c.Expected}, matchOpts...) {
+	if stringutil.MatchPattern(ctx, evaluatedVal, []string{expected}, matchOpts...) {
 		return nil
 	}
 	// Return an helpful error message if the condition is not met
-	return fmt.Errorf("%w: expected %q, got %q", ErrConditionNotMet, c.Expected, evaluatedVal)
+	return fmt.Errorf("%w: expected %q, got %q", ErrConditionNotMet, expected, evaluatedVal)
 }
 
 func conditionEvalContext(ctx context.Context, shell []string) context.Context {

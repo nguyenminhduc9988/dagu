@@ -372,3 +372,21 @@ func TestEvalConditions_CommandFormExpandsHomeRelativeScopeVars(t *testing.T) {
 	})
 	require.NoError(t, err)
 }
+
+func TestEvalConditions_ExpectedResolvesValueReferences(t *testing.T) {
+	t.Setenv("TEST_CONDITION", "100")
+
+	ctx := newTestContext()
+
+	// `expected` must resolve value references so gates can compare against
+	// params, env, and step outputs rather than only string literals.
+	err := evalConditions(ctx, nil, []*ir.Condition{
+		{Condition: "100", Expected: "${env.TEST_CONDITION}"},
+	})
+	require.NoError(t, err)
+
+	err = evalConditions(ctx, nil, []*ir.Condition{
+		{Condition: "101", Expected: "${env.TEST_CONDITION}"},
+	})
+	require.ErrorIs(t, err, runtime.ErrConditionNotMet)
+}
