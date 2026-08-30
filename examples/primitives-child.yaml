@@ -1,0 +1,6 @@
+description: Child sub-workflow used for parallel fan-out conformance.
+params:
+  - NAME: "unset"
+steps:
+  - id: work
+    run: echo "child processing ${NAME}"

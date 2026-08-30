@@ -1,0 +1,125 @@
+description: Exercises every workflow primitive (branch, condition, loop, foreach, parallel fan-out, sub-workflow, retry, error tolerance, lifecycle hooks).
+type: graph
+tags: [hermes, conformance]
+params:
+  - name: MODE
+    type: string
+    enum: [fast, slow]
+    default: fast
+  - name: THRESHOLD
+    type: string
+    default: "3"
+
+steps:
+  - id: seed
+    run: echo '{"items":["alpha","beta","gamma"],"mode":"${params.MODE}"}'
+    output:
+      items:
+        from: stdout
+        decode: json
+        select: ".items"
+      mode:
+        from: stdout
+        decode: json
+        select: ".mode"
+
+  # BRANCH: route on runtime value
+  - id: route
+    depends: [seed]
+    action: router.route
+    with:
+      value: ${seed.output.mode}
+      routes:
+        fast: [cond_fast]
+        slow: [cond_slow]
+
+  - id: cond_fast
+    depends: [route]
+    run: echo "fast path taken"
+
+  - id: cond_slow
+    depends: [route]
+    run: echo "slow path taken"
+
+  # JOIN: tolerate the untaken branch being skipped
+  - id: join
+    depends: [cond_fast, cond_slow]
+    continue_on:
+      skipped: true
+    run: echo "branches joined"
+
+  # CONDITION: precondition gate on a param
+  - id: gated
+    depends: [join]
+    preconditions:
+      - condition: "${params.MODE}"
+        expected: "fast"
+    continue_on:
+      skipped: true
+    run: echo "precondition gate passed"
+
+  # LOOP: repeat until a counter reaches THRESHOLD
+  - id: loop_until
+    depends: [gated]
+    run: |
+      n=$(cat /tmp/dagu_conf_counter 2>/dev/null || echo 0)
+      n=$((n+1)); echo $n > /tmp/dagu_conf_counter; echo $n
+    output: ITERATION
+    repeat_policy:
+      repeat: until
+      condition: "${ITERATION}"
+      expected: "${params.THRESHOLD}"
+      interval_sec: 1
+      limit: 10
+
+  # FOREACH: sequential iteration over a dynamic list
+  - id: foreach_items
+    depends: [loop_until]
+    foreach:
+      items: "${seed.output.items}"
+      as: entry
+      steps:
+        - id: handle
+          run: echo "handling ${foreach.entry}"
+
+  # PARALLEL FAN-OUT into a child sub-workflow
+  - id: fanout
+    depends: [foreach_items]
+    action: dag.run
+    parallel:
+      items: "${seed.output.items}"
+      max_concurrent: 3
+    with:
+      dag: primitives-child
+      params: "NAME=${ITEM}"
+
+  # RETRY on transient failure
+  - id: flaky
+    depends: [fanout]
+    run: |
+      f=/tmp/dagu_conf_flaky
+      n=$(cat $f 2>/dev/null || echo 0); n=$((n+1)); echo $n > $f
+      if [ $n -lt 2 ]; then echo "transient failure"; exit 1; fi
+      echo "recovered on attempt $n"
+    retry_policy:
+      limit: 3
+      interval_sec: 1
+
+  # ERROR TOLERANCE: failure does not fail the workflow
+  - id: tolerated_failure
+    depends: [flaky]
+    run: exit 9
+    continue_on:
+      failure: true
+
+  - id: summary
+    depends: [tolerated_failure]
+    run: echo "conformance complete"
+
+handler_on:
+  success:
+    run: echo "workflow succeeded"
+  failure:
+    run: echo "workflow failed"
+  exit:
+    run: rm -f /tmp/dagu_conf_counter /tmp/dagu_conf_flaky
